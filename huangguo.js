@@ -10,7 +10,7 @@ const meta = {
   id: "huangguo",
   title: "黄果短剧",
   name: "黄果短剧",
-  version: "1.0.0",
+  version: "1.0.1",
   description: "黄果 AI 短剧源，AI 短剧/漫剧/换脸/魔改，免费高清在线观看",
   author: "社区开发者",
   type: "video",
@@ -79,11 +79,14 @@ function absoluteUrl(value, baseUrl) {
   if (!url) return "";
   if (/^https?:\/\//i.test(url)) return url;
   if (/^\/\//.test(url)) return "https:" + url;
-  try {
-    return new URL(url, baseUrl || HUANGGUO_SITE + "/").toString();
-  } catch (error) {
-    return url;
-  }
+  // THLRedLook 用 QuickJS 内核，没有 URL 构造器，这里用纯字符串拼接解析相对地址
+  const base = String(baseUrl || HUANGGUO_SITE + "/");
+  const m = base.match(/^(https?:\/\/[^/?#]+)(\/[^?#]*)?/i);
+  if (!m) return url;
+  const origin = m[1];
+  if (url.charAt(0) === "/") return origin + url;
+  const dir = (m[2] || "/").replace(/[^/]*$/, "");
+  return origin + dir + url;
 }
 
 function coverUrl(value) {
