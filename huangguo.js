@@ -10,7 +10,7 @@ const meta = {
   id: "huangguo",
   title: "黄果短剧",
   name: "黄果短剧",
-  version: "1.0.1",
+  version: "1.0.2",
   description: "黄果 AI 短剧源，AI 短剧/漫剧/换脸/魔改，免费高清在线观看",
   author: "社区开发者",
   type: "video",
@@ -402,7 +402,7 @@ function episodeNumber(text, fallback) {
   return match ? parseInt(match[1], 10) : fallback;
 }
 
-function parseEpisodes(detailHtml, detailUrl) {
+function parseEpisodes(detailHtml, detailUrl, detailId) {
   const groups = {};
   const add = (seasonName, title, href) => {
     const link = normalizeVideoUrl(href, detailUrl) || detailUrl;
@@ -417,19 +417,28 @@ function parseEpisodes(detailHtml, detailUrl) {
     });
   };
   const source = String(detailHtml || "");
-  const episodeRe = /<a\b[^>]*href=["']([^"']*\/video\/\d+\/(?:ep-(\d+)\/?)?)["'][^>]*data-ep-id=["'](\d+)["'][^>]*>/gi;
-  let match;
-  while ((match = episodeRe.exec(source))) {
-    const number = parseInt(match[3] || match[2] || "1", 10) || 1;
-    add("第 1 季", "第 " + number + " 集", match[1]);
+  // 主规则：按 hg-web-play__ep 选集按钮抓，data-ep-id 和 href 的属性顺序不限。
+  // 旧版要求 href 在 data-ep-id 之前，站方改版后顺序反了，正则一个都抓不到，
+  // 兜底又把相关推荐的其他剧也扫进来，全都标成第 1 集。
+  const tagRe = /<a\b[^>]*class=["'][^"']*\bhg-web-play__ep\b[^"']*["'][^>]*>/gi;
+  let tagMatch;
+  while ((tagMatch = tagRe.exec(source))) {
+    const tag = tagMatch[0];
+    const hrefMatch = tag.match(/href=["']([^"']+)["']/i);
+    if (!hrefMatch) continue;
+    const idMatch = tag.match(/data-ep-id=["'](\d+)["']/i);
+    const epMatch = hrefMatch[1].match(/\/ep-(\d+)\/?/i);
+    const number = idMatch ? parseInt(idMatch[1], 10) : (epMatch ? parseInt(epMatch[1], 10) : 1);
+    add("第 1 季", "第 " + (number || 1) + " 集", hrefMatch[1]);
   }
-  if (!Object.keys(groups).length) {
-    const fallbackRe = /href=["'](?:https?:\/\/huangguoai\.com)?\/video\/\d+\/(?:ep-(\d+)\/?)?["']/gi;
+  if (!Object.keys(groups).length && detailId) {
+    // 兜底：只认本剧自己的 /video/<id>/(ep-N/)? 链接，不扫相关推荐
+    const fallbackRe = new RegExp("href=[\"'](?:https?://huangguoai\\.com)?/video/" + detailId + "/(?:ep-(\\d+)/?)?[\"']", "gi");
+    let match;
     let index = 0;
     while ((match = fallbackRe.exec(source))) {
-      const number = parseInt(match[1] || "1", 10) || (++index);
-      const hrefMatch = match[0].match(/["']([^"']+)["']/);
-      if (hrefMatch) add("第 1 季", "第 " + number + " 集", hrefMatch[1]);
+      const number = parseInt(match[1] || "0", 10) || (++index);
+      add("第 1 季", "第 " + number + " 集", match[0].match(/["']([^"']+)["']/)[1]);
     }
   }
   const seasons = Object.keys(groups).map(name => ({ title: name, name: name, episodes: groups[name].sort((a, b) => a.episodeNumber - b.episodeNumber) }));
@@ -547,12 +556,28 @@ function videoPageUrlFor(detailId, episode) {
 
 async function loadDetailData(id) {
   const cleanId = String(id || "").trim().match(/\d+/) ? String(id).trim().match(/\d+/)[0] : String(id || "").trim();
+  // 站方改版：/detail/<id>/ 现 301 跳到 /video/<id>/，选集按钮也在视频页上，
+  // 所以先抓视频页，拿不到标题或集数时再试旧详情页
+  const videoUrl = HUANGGUO_SITE + "/video/" + cleanId + "/";
   const detailUrl = HUANGGUO_SITE + "/detail/" + cleanId + "/";
   try {
-    const response = await fetchPage(detailUrl, { referer: HUANGGUO_SITE + "/" });
-    const html = String((response && response.data) || "");
-    const meta = parseDetailMeta(html, detailUrl);
-    const seasons = parseEpisodes(html, detailUrl);
+    let response = await fetchPage(videoUrl, { referer: HUANGGUO_SITE + "/" });
+    let html = String((response && response.data) || "");
+    let meta = parseDetailMeta(html, videoUrl);
+    let seasons = parseEpisodes(html, videoUrl, cleanId);
+    if ((!meta.title || meta.title === "黄果短剧") && !seasons.length) {
+      const fallback = await fetchPage(detailUrl, { referer: HUANGGUO_SITE + "/" });
+      const fbHtml = String((fallback && fallback.data) || "");
+      if (fbHtml) {
+        const fbMeta = parseDetailMeta(fbHtml, detailUrl);
+        const fbSeasons = parseEpisodes(fbHtml, detailUrl, cleanId);
+        if (fbSeasons.length || (fbMeta.title && fbMeta.title !== "黄果短剧")) {
+          html = fbHtml;
+          meta = fbMeta;
+          seasons = fbSeasons;
+        }
+      }
+    }
     const allEpisodes = seasons.reduce((items, season) => items.concat(season.episodes), []);
     const epUrls = [];
     for (let i = 0; i < allEpisodes.length && i < MAX_EPISODES; i++) {
